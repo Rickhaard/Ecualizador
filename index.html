@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Analizador de espectro · Micrófono</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg-0:#07080a;
+    --bg-1:#0d0f13;
+    --panel-hi:#22262e;
+    --panel:#181b21;
+    --panel-lo:#101216;
+    --screen:#060709;
+    --line:#2a2f38;
+    --ink:#aeb6c2;
+    --ink-dim:#6a7280;
+    --ink-bright:#eef2f7;
+    --led-green:#28e07a;
+    --led-amber:#ffc23d;
+    --led-red:#ff4d5e;
+    --live:#2ee6a6;
+    --radius:20px;
+  }
+
+  *{ box-sizing:border-box; }
+
+  html,body{ height:100%; }
+
+  body{
+    margin:0;
+    min-height:100dvh;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:clamp(16px,4vw,48px);
+    color:var(--ink);
+    font-family:"Chakra Petch", system-ui, sans-serif;
+    background:
+      radial-gradient(120% 80% at 50% -10%, #14181f 0%, var(--bg-1) 45%, var(--bg-0) 100%),
+      var(--bg-0);
+    -webkit-font-smoothing:antialiased;
+  }
+
+  /* faint ambient light bloom behind the unit */
+  .stage{
+    position:relative;
+    width:100%;
+    max-width:760px;
+  }
+  .stage::before{
+    content:"";
+    position:absolute;
+    inset:-14% -6% -22%;
+    background:radial-gradient(60% 55% at 50% 45%, rgba(46,230,166,.10), rgba(46,230,166,0) 70%);
+    filter:blur(24px);
+    opacity:0;
+    transition:opacity .6s ease;
+    pointer-events:none;
+    z-index:0;
+  }
+  body.is-live .stage::before{ opacity:1; }
+
+  /* ---- The device ---- */
+  .unit{
+    position:relative;
+    z-index:1;
+    border-radius:var(--radius);
+    padding:clamp(14px,2.6vw,22px);
+    background:
+      linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,0) 14%),
+      repeating-linear-gradient(90deg, rgba(255,255,255,.012) 0 2px, rgba(0,0,0,.02) 2px 4px),
+      linear-gradient(180deg, var(--panel-hi) 0%, var(--panel) 22%, var(--panel-lo) 100%);
+    border:1px solid #2c313b;
+    box-shadow:
+      0 1px 0 rgba(255,255,255,.06) inset,
+      0 -20px 40px rgba(0,0,0,.35) inset,
+      0 30px 60px -20px rgba(0,0,0,.8),
+      0 8px 20px -10px rgba(0,0,0,.6);
+  }
+
+  /* top bezel: brand + power */
+  .bezel{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:16px;
+    padding:2px 4px 14px;
+  }
+  .brand{ display:flex; align-items:baseline; gap:12px; min-width:0; }
+  .brand__mark{
+    font-weight:700;
+    letter-spacing:.14em;
+    font-size:clamp(13px,2.4vw,16px);
+    color:var(--ink-bright);
+    white-space:nowrap;
+  }
+  .brand__model{
+    font-family:"IBM Plex Mono", monospace;
+    font-size:11px;
+    letter-spacing:.12em;
+    color:var(--ink-dim);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  .pwr{ display:flex; align-items:center; gap:8px; }
+  .pwr__dot{
+    width:10px; height:10px; border-radius:50%;
+    background:#3a3f49;
+    box-shadow:0 0 0 1px rgba(0,0,0,.5) inset;
+    transition:background .25s ease, box-shadow .25s ease;
+  }
+  body.is-live .pwr__dot{
+    background:var(--live);
+    box-shadow:0 0 10px 1px rgba(46,230,166,.8), 0 0 0 1px rgba(0,0,0,.4) inset;
+  }
+  .pwr__label{
+    font-family:"IBM Plex Mono", monospace;
+    font-size:11px; letter-spacing:.16em; color:var(--ink-dim);
+  }
+
+  /* recessed screen holding the canvas */
+  .screen{
+    position:relative;
+    aspect-ratio:20 / 7;
+    min-height:150px;
+    border-radius:12px;
+    background:
+      radial-gradient(120% 140% at 50% -20%, #0c0e12 0%, var(--screen) 60%),
+      var(--screen);
+    box-shadow:
+      0 2px 3px rgba(255,255,255,.04) inset,
+      0 -2px 24px rgba(0,0,0,.9) inset,
+      0 0 0 1px #000;
+    overflow:hidden;
+  }
+  /* subtle glass sheen */
+  .screen::after{
+    content:"";
+    position:absolute; inset:0;
+    background:linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,0) 30%);
+    pointer-events:none;
+  }
+  #viz{ display:block; width:100%; height:100%; }
+
+  /* ---- control strip ---- */
+  .controls{
+    display:flex;
+    align-items:center;
+    gap:clamp(12px,2.6vw,22px);
+    padding:16px 4px 2px;
+    flex-wrap:wrap;
+  }
+
+  .mic{
+    display:inline-flex;
+    align-items:center;
+    gap:12px;
+    padding:12px 20px 12px 14px;
+    border-radius:14px;
+    cursor:pointer;
+    color:var(--ink);
+    font-family:"Chakra Petch", sans-serif;
+    font-weight:600;
+    letter-spacing:.04em;
+    font-size:15px;
+    background:linear-gradient(180deg, #21262f, #171a20);
+    border:1px solid #333a45;
+    box-shadow:0 1px 0 rgba(255,255,255,.05) inset, 0 6px 14px -8px rgba(0,0,0,.8);
+    transition:transform .12s ease, border-color .2s ease, box-shadow .2s ease, color .2s ease;
+    -webkit-tap-highlight-color:transparent;
+  }
+  .mic:hover{ border-color:#455063; }
+  .mic:active{ transform:translateY(1px); }
+  .mic:focus-visible{ outline:2px solid var(--live); outline-offset:3px; }
+  .mic__ring{
+    display:grid; place-items:center;
+    width:34px; height:34px; border-radius:50%;
+    background:#0e1116;
+    border:1px solid #3a4150;
+    color:var(--ink-dim);
+    transition:color .2s ease, border-color .2s ease, box-shadow .2s ease, background .2s ease;
+  }
+  .mic__ring svg{ width:18px; height:18px; display:block; }
+  .mic__label b{ display:block; font-weight:700; line-height:1.1; }
+  .mic__label span{
+    display:block;
+    font-family:"IBM Plex Mono", monospace;
+    font-weight:400; font-size:10.5px; letter-spacing:.1em;
+    color:var(--ink-dim);
+  }
+  body.is-live .mic{ color:var(--ink-bright); border-color:#2c6b52; }
+  body.is-live .mic__ring{
+    color:#04140d; background:var(--live); border-color:transparent;
+    box-shadow:0 0 14px 1px rgba(46,230,166,.75);
+    animation:pulse 2.4s ease-in-out infinite;
+  }
+  @keyframes pulse{
+    0%,100%{ box-shadow:0 0 10px 0 rgba(46,230,166,.55); }
+    50%{ box-shadow:0 0 18px 3px rgba(46,230,166,.9); }
+  }
+
+  .gain{ display:flex; align-items:center; gap:10px; min-width:180px; flex:1 1 200px; }
+  .gain__label{
+    font-family:"IBM Plex Mono", monospace;
+    font-size:10.5px; letter-spacing:.14em; color:var(--ink-dim);
+    white-space:nowrap;
+  }
+  .gain input[type=range]{
+    -webkit-appearance:none; appearance:none;
+    flex:1; height:4px; border-radius:3px;
+    background:linear-gradient(90deg, #2b3140, #3a4252);
+    outline:none; cursor:pointer;
+  }
+  .gain input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none; appearance:none;
+    width:16px; height:16px; border-radius:50%;
+    background:linear-gradient(180deg,#eef2f7,#b9c1cd);
+    border:1px solid #6b7480;
+    box-shadow:0 2px 5px rgba(0,0,0,.6);
+  }
+  .gain input[type=range]::-moz-range-thumb{
+    width:16px; height:16px; border-radius:50%;
+    background:linear-gradient(180deg,#eef2f7,#b9c1cd);
+    border:1px solid #6b7480; box-shadow:0 2px 5px rgba(0,0,0,.6);
+  }
+  .gain input[type=range]:focus-visible{ box-shadow:0 0 0 3px rgba(46,230,166,.35); }
+  .gain__val{
+    font-family:"IBM Plex Mono", monospace;
+    font-size:12px; color:var(--ink); min-width:44px; text-align:right;
+  }
+
+  .readout{
+    margin-left:auto;
+    display:grid;
+    grid-template-columns:auto auto;
+    gap:2px 12px;
+    padding:8px 12px;
+    border-radius:10px;
+    background:#0b0d11;
+    border:1px solid #23272f;
+    box-shadow:0 -2px 10px rgba(0,0,0,.6) inset;
+    font-family:"IBM Plex Mono", monospace;
+    font-size:11px;
+    letter-spacing:.08em;
+  }
+  .readout dt{ color:var(--ink-dim); }
+  .readout dd{ margin:0; color:var(--ink); text-align:right; }
+  .readout dd.state{ color:var(--ink-dim); }
+  body.is-live .readout dd.state{ color:var(--live); }
+
+  .hint{
+    margin:14px 4px 0;
+    font-family:"IBM Plex Mono", monospace;
+    font-size:11px; letter-spacing:.04em; color:var(--ink-dim);
+    min-height:1.2em;
+  }
+  .hint.error{ color:#ff8a94; }
+
+  @media (max-width:520px){
+    .readout{ margin-left:0; width:100%; justify-content:space-between; }
+    .brand__model{ display:none; }
+  }
+
+  @media (prefers-reduced-motion: reduce){
+    body.is-live .mic__ring{ animation:none; }
+    .stage::before, .mic, .pwr__dot{ transition:none; }
+  }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="unit">
+      <div class="bezel">
+        <div class="brand">
+          <span class="brand__mark">ANALIZADOR DE ESPECTRO</span>
+          <span class="brand__model">SA-24 · ENTRADA MIC · TIEMPO REAL</span>
+        </div>
+        <div class="pwr">
+          <span class="pwr__dot" aria-hidden="true"></span>
+          <span class="pwr__label">PWR</span>
+        </div>
+      </div>
+
+      <div class="screen">
+        <canvas id="viz"></canvas>
+      </div>
+
+      <div class="controls">
+        <button id="micBtn" class="mic" type="button" aria-pressed="false">
+          <span class="mic__ring" aria-hidden="true">
+            <svg id="micIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="3" width="6" height="11" rx="3"/>
+              <path d="M6 11a6 6 0 0 0 12 0"/>
+              <line x1="12" y1="17" x2="12" y2="21"/>
+              <line x1="8" y1="21" x2="16" y2="21"/>
+            </svg>
+          </span>
+          <span class="mic__label">
+            <b id="micText">Activar micrófono</b>
+            <span id="micSub">toca para escuchar</span>
+          </span>
+        </button>
+
+        <div class="gain">
+          <span class="gain__label">GANANCIA</span>
+          <input id="gain" type="range" min="0.5" max="3" step="0.05" value="1.4" aria-label="Ganancia de entrada">
+          <span class="gain__val" id="gainVal">1.40×</span>
+        </div>
+
+        <dl class="readout" aria-live="off">
+          <dt>MIC</dt><dd class="state" id="rState">APAGADO</dd>
+          <dt>PICO</dt><dd id="rPeak">-- dB</dd>
+        </dl>
+      </div>
+
+      <p class="hint" id="hint">Habilita el micrófono para ver el espectro en vivo. El audio no sale del navegador.</p>
+    </div>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  const canvas   = document.getElementById("viz");
+  const ctx      = canvas.getContext("2d");
+  const micBtn   = document.getElementById("micBtn");
+  const micText  = document.getElementById("micText");
+  const micSub   = document.getElementById("micSub");
+  const gainEl   = document.getElementById("gain");
+  const gainVal  = document.getElementById("gainVal");
+  const rState   = document.getElementById("rState");
+  const rPeak    = document.getElementById("rPeak");
+  const hint     = document.getElementById("hint");
+
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // ---- state ----
+  let audioCtx = null, analyser = null, source = null, stream = null;
+  let freqData = null;
+  let active = false;
+  let gainMul = parseFloat(gainEl.value);
+
+  // layout / animation buffers
+  let NUM_BARS = 24, SEGMENTS = 20;
+  let display = [];   // smoothed bar level 0..1
+  let peaks = [];     // peak-hold position in segments (float)
+  let bands = [];     // {start, end} bin range per bar
+  let bootStart = 0;  // timestamp for power-on self-test sweep
+
+  let W = 0, H = 0, dpr = 1;
+  const MIN_DB = -85, MAX_DB = -25;   // analyser mapping window
+  const F_MIN = 40;
+
+  // ---- sizing ----
+  function resize(){
+    const rect = canvas.getBoundingClientRect();
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = Math.max(1, Math.round(rect.width));
+    H = Math.max(1, Math.round(rect.height));
+    canvas.width  = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    NUM_BARS = clamp(Math.round(W / 20), 16, 34);
+    // inner matrix height drives segment count
+    const innerH = H - 8 - 20; // top + bottom label margins
+    SEGMENTS = clamp(Math.round(innerH / 12), 12, 26);
+
+    if (display.length !== NUM_BARS){
+      display = new Array(NUM_BARS).fill(0);
+      peaks   = new Array(NUM_BARS).fill(0);
+    }
+    computeBands();
+  }
+
+  function clamp(v, a, b){ return v < a ? a : v > b ? b : v; }
+
+  // map FFT bins to log-spaced frequency bands
+  function computeBands(){
+    bands = [];
+    if (!analyser || !audioCtx){ return; }
+    const binHz = audioCtx.sampleRate / analyser.fftSize;
+    const binCount = analyser.frequencyBinCount;
+    const fMax = Math.min(18000, audioCtx.sampleRate / 2);
+    for (let i = 0; i < NUM_BARS; i++){
+      const f0 = F_MIN * Math.pow(fMax / F_MIN, i / NUM_BARS);
+      const f1 = F_MIN * Math.pow(fMax / F_MIN, (i + 1) / NUM_BARS);
+      let s = Math.floor(f0 / binHz);
+      let e = Math.max(s + 1, Math.floor(f1 / binHz));
+      s = clamp(s, 0, binCount - 1);
+      e = clamp(e, s + 1, binCount);
+      bands.push({ start: s, end: e });
+    }
+  }
+
+  function fractionForFreq(f, fMax){
+    return Math.log(f / F_MIN) / Math.log(fMax / F_MIN);
+  }
+
+  // ---- audio lifecycle ----
+  async function start(){
+    if (active) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+      showError("Este navegador no permite el acceso al micrófono.");
+      return;
+    }
+    setHint("Solicitando acceso al micrófono…");
+    try{
+      stream = await navigator.mediaDevices.getUserMedia({ audio:true, video:false });
+    }catch(err){
+      if (err && (err.name === "NotAllowedError" || err.name === "SecurityError")){
+        showError("Permiso denegado. Habilita el micrófono para este sitio.");
+      } else if (err && err.name === "NotFoundError"){
+        showError("No se encontró ningún micrófono conectado.");
+      } else {
+        showError("No se pudo iniciar el micrófono.");
+      }
+      return;
+    }
+
+    const AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AC();
+    if (audioCtx.state === "suspended"){ try{ await audioCtx.resume(); }catch(e){} }
+
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.78;
+    analyser.minDecibels = MIN_DB;
+    analyser.maxDecibels = MAX_DB;
+    freqData = new Uint8Array(analyser.frequencyBinCount);
+
+    source = audioCtx.createMediaStreamSource(stream);
+    source.connect(analyser); // note: not connected to output -> no feedback
+
+    computeBands();
+
+    active = true;
+    bootStart = reduceMotion ? 0 : performance.now();
+    document.body.classList.add("is-live");
+    micBtn.setAttribute("aria-pressed", "true");
+    micText.textContent = "Detener micrófono";
+    micSub.textContent  = "escuchando…";
+    rState.textContent  = "ACTIVO";
+    setHint("Micrófono activo. Habla, canta o pon música cerca.");
+  }
+
+  function stop(){
+    active = false;
+    document.body.classList.remove("is-live");
+    micBtn.setAttribute("aria-pressed", "false");
+    micText.textContent = "Activar micrófono";
+    micSub.textContent  = "toca para escuchar";
+    rState.textContent  = "APAGADO";
+    rPeak.textContent   = "-- dB";
+    setHint("Habilita el micrófono para ver el espectro en vivo. El audio no sale del navegador.");
+
+    if (source){ try{ source.disconnect(); }catch(e){} source = null; }
+    if (stream){ stream.getTracks().forEach(t => t.stop()); stream = null; }
+    if (audioCtx){ try{ audioCtx.close(); }catch(e){} audioCtx = null; }
+    analyser = null; freqData = null; bands = [];
+    for (let i = 0; i < NUM_BARS; i++){ display[i] = 0; peaks[i] = 0; }
+  }
+
+  function setHint(msg){ hint.textContent = msg; hint.classList.remove("error"); }
+  function showError(msg){ hint.textContent = msg; hint.classList.add("error"); }
+
+  micBtn.addEventListener("click", () => { active ? stop() : start(); });
+
+  gainEl.addEventListener("input", () => {
+    gainMul = parseFloat(gainEl.value);
+    gainVal.textContent = gainMul.toFixed(2) + "×";
+  });
+
+  // ---- render loop ----
+  const OFF = "rgba(96,112,130,0.10)";
+  function colorFor(frac){
+    if (frac <= 0.62) return "#28e07a";
+    if (frac <= 0.85) return "#ffc23d";
+    return "#ff4d5e";
+  }
+
+  function draw(now){
+    requestAnimationFrame(draw);
+
+    ctx.clearRect(0, 0, W, H);
+
+    // matrix geometry (reserve margins for labels)
+    const mL = 6, mR = 30, mT = 6, mB = 20;
+    const mw = Math.max(1, W - mL - mR);
+    const mh = Math.max(1, H - mT - mB);
+    const bottom = mT + mh;
+    const barSlot = mw / NUM_BARS;
+    const barW = barSlot * 0.72;
+    const segSlot = mh / SEGMENTS;
+    const segH = Math.max(1.5, segSlot * 0.72);
+
+    // ---- axis labels ----
+    ctx.font = '9px "IBM Plex Mono", monospace';
+    ctx.fillStyle = "rgba(120,132,150,0.55)";
+    ctx.textBaseline = "middle";
+    // dB-style ticks on the right
+    ctx.textAlign = "left";
+    const ticks = [[1.0,"0"],[0.75,"-12"],[0.5,"-24"],[0.25,"-36"]];
+    for (const [frac,label] of ticks){
+      const y = bottom - frac * mh;
+      ctx.fillRect(mL + mw + 3, y, 4, 1);
+      ctx.fillText(label, mL + mw + 9, y);
+    }
+    // Hz labels along the bottom (aligned to the log axis)
+    const fMax = (audioCtx ? Math.min(18000, audioCtx.sampleRate/2) : 18000);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    const hzMarks = [[60,"60"],[250,"250"],[1000,"1k"],[4000,"4k"],[16000,"16k"]];
+    for (const [f,label] of hzMarks){
+      if (f > fMax) continue;
+      const x = mL + fractionForFreq(f, fMax) * mw;
+      ctx.fillRect(x, bottom + 3, 1, 3);
+      ctx.fillText(label, x, bottom + 8);
+    }
+
+    // ---- read audio & compute targets ----
+    let boot = 0;
+    if (active && bootStart){
+      const t = (now - bootStart) / 620;
+      if (t >= 1){ bootStart = 0; }
+      else { boot = t < 0.55 ? (t/0.55) : (1 - (t-0.55)/0.45); } // rise then fall
+    }
+
+    if (active && analyser){
+      analyser.getByteFrequencyData(freqData);
+    }
+
+    let peakByte = 0;
+    for (let i = 0; i < NUM_BARS; i++){
+      let target = 0;
+      if (active && analyser && bands[i]){
+        const b = bands[i];
+        let sum = 0;
+        for (let k = b.start; k < b.end; k++) sum += freqData[k];
+        const avg = sum / (b.end - b.start);       // 0..255
+        if (avg > peakByte) peakByte = avg;
+        let v = (avg / 255) * gainMul;
+        v = Math.pow(clamp(v, 0, 1), 0.9);
+        target = Math.max(v, boot);                 // blend power-on sweep
+      } else if (boot){
+        target = boot;
+      }
+
+      // meter dynamics: fast attack, slower release
+      const cur = display[i];
+      const k = target > cur ? 0.5 : 0.16;
+      display[i] = cur + (target - cur) * k;
+
+      // peak-hold with gravity
+      const segLevel = display[i] * SEGMENTS;
+      if (segLevel > peaks[i]) peaks[i] = segLevel;
+      else peaks[i] = Math.max(segLevel, peaks[i] - 0.12);
+    }
+
+    // readout: peak level in dB (only when active)
+    if (active){
+      if (peakByte < 2){
+        rPeak.textContent = "-- dB";
+      } else {
+        const db = MIN_DB + (peakByte / 255) * (MAX_DB - MIN_DB);
+        rPeak.textContent = Math.round(db) + " dB";
+      }
+    }
+
+    // ---- pass 1: draw the full dim LED grid ----
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = OFF;
+    for (let i = 0; i < NUM_BARS; i++){
+      const x = mL + i * barSlot + (barSlot - barW) / 2;
+      for (let s = 0; s < SEGMENTS; s++){
+        const y = bottom - (s + 1) * segSlot + (segSlot - segH) / 2;
+        ctx.fillRect(x, y, barW, segH);
+      }
+    }
+
+    // ---- pass 2: lit segments with glow ----
+    for (let i = 0; i < NUM_BARS; i++){
+      const x = mL + i * barSlot + (barSlot - barW) / 2;
+      const lit = Math.round(display[i] * SEGMENTS);
+      for (let s = 0; s < lit; s++){
+        const frac = (s + 1) / SEGMENTS;
+        const col = colorFor(frac);
+        const y = bottom - (s + 1) * segSlot + (segSlot - segH) / 2;
+        ctx.fillStyle = col;
+        ctx.shadowColor = col;
+        ctx.shadowBlur = reduceMotion ? 0 : segH * 1.1;
+        ctx.fillRect(x, y, barW, segH);
+      }
+    }
+    ctx.shadowBlur = 0;
+
+    // ---- pass 3: peak-hold caps (hot white LED that hovers & falls) ----
+    for (let i = 0; i < NUM_BARS; i++){
+      const p = peaks[i];
+      if (p <= 0.2) continue;
+      const s = Math.min(SEGMENTS - 1, Math.floor(p));
+      const x = mL + i * barSlot + (barSlot - barW) / 2;
+      const y = bottom - (s + 1) * segSlot + (segSlot - segH) / 2;
+      const zone = colorFor((s + 1) / SEGMENTS);
+      ctx.fillStyle = "#f2fff8";
+      ctx.shadowColor = zone;
+      ctx.shadowBlur = reduceMotion ? 0 : segH * 1.6;
+      ctx.fillRect(x, y, barW, Math.max(2, segH * 0.55));
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  // ---- init ----
+  const ro = new ResizeObserver(resize);
+  ro.observe(canvas);
+  window.addEventListener("resize", resize);
+  if (document.fonts && document.fonts.ready){ document.fonts.ready.then(resize); }
+  resize();
+  requestAnimationFrame(draw);
+
+  window.addEventListener("pagehide", () => { if (active) stop(); });
+})();
+</script>
+</body>
+</html>
